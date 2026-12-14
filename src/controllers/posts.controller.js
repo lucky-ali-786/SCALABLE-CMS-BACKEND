@@ -215,55 +215,40 @@ const schduledpost = asynchandler(async (req, res) => {
     res.status(200).json(new Apiresponse(200, {}, "post scheduled sucessfully"))
 });
 
-// Added the AI blog generation controller
-const GEMINI_MODELS = ["gemini-3.8-flash", "gemini-3.5-flash-lite"];
-
 const generateBlog = asynchandler(async (req, res) => {
     const { topic } = req.body;
 
-    if (!topic || !topic.trim()) {
+    if (!topic?.trim()) {
         throw new ApiError(400, "Topic is required to generate a blog post");
     }
 
-    let lastError = null;
+    try {
+        const interaction = await ai.interactions.create({
+            model: "gemini-3.5-flash-lite",
+            system_instruction:
+                "You are an editorial blog writer. Output only the blog post content with no greetings, self-introductions, or meta commentary. Structure the post into an introduction, body, and conclusion, keeping the length close to 400 words.",
+            input: `Write a blog post on the topic: ${topic.trim()}`,
+            store: false,
+            generation_config: {
+                thinking_level: "minimal",
+                max_output_tokens: 800,
+            },
+        });
 
-    for (const model of GEMINI_MODELS) {
-        try {
-            const result = await ai.models.generateContent({
-                model,
-                contents: `Write a blog post on the following topic:\n<topic>${topic.trim()}</topic>`,
-                config: {
-                    systemInstruction:
-                        "You are an editorial blog writer. Output only the blog post content with no greetings, self-introductions, or meta commentary. Structure the post into an introduction, body, and conclusion, keeping the length close to 400 words.",
-                    maxOutputTokens: 1500,
-                },
-            });
+        const blogContent = interaction.output_text?.trim();
 
-            const blogContent =
-                result.text?.trim() ||
-                result.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
-
-            if (!blogContent) {
-                throw new Error(`Empty response from ${model}`);
-            }
-
-            return res
-                .status(200)
-                .json(
-                    new Apiresponse(
-                        200,
-                        { content: blogContent, modelUsed: model },
-                        "Blog generated successfully"
-                    )
-                );
-        } catch (error) {
-            lastError = error;
-            console.warn(`Gemini model ${model} failed, trying fallback:`, error.message);
+        if (!blogContent) {
+            throw new ApiError(502, "AI returned an empty blog response");
         }
-    }
 
-    console.error("Gemini Backend Error (all models failed):", lastError);
-    throw new ApiError(500, "Failed to generate blog content via AI");
+        return res
+            .status(200)
+            .json(new Apiresponse(200, { content: blogContent }, "Blog generated successfully"));
+    } catch (error) {
+        if (error instanceof ApiError) throw error;
+        console.error("Gemini Backend Error:", error);
+        throw new ApiError(500, "Failed to generate blog content via AI");
+    }
 });
 export {
     createpost,
