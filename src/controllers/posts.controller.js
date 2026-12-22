@@ -154,7 +154,8 @@ const getpost = asynchandler(async (req, res) => {
 });
 
 const getallposts = asynchandler(async (req, res) => {
-    const postsall = await Post.find();
+    const postsall = await Post.find({ status: "active" })
+        .sort({ createdAt: -1 });
     return res
         .status(200)
         .json(new Apiresponse(200, postsall, "Posts fetched successfully"));
