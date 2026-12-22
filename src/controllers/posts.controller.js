@@ -10,23 +10,26 @@ import sanitizeHtml from "sanitize-html";
 import { delay } from "bullmq";
 import { htmlTemplate, scheduleHtml } from "./template.js";
 
-const ADAPTION_RESPONSES_URL = "https://api.prod.adaptionlabs.ai/api/v1/responses";
+const ADAPTION_CHAT_URL = "https://api.prod.adaptionlabs.ai/api/v1/chat/completions";
 const ADAPTION_MODEL = process.env.ADAPTION_MODEL || "qwen3.5-397b";
 
-const extractAdaptionOutputText = (data) => {
-    if (typeof data?.output_text === "string" && data.output_text.trim()) {
-        return data.output_text.trim();
+const extractBlogText = (data) => {
+    const msg = data?.choices?.[0]?.message;
+
+    if (typeof msg?.content === "string" && msg.content.trim()) {
+        return msg.content.trim();
     }
 
-    if (Array.isArray(data?.output)) {
-        const text = data.output
-            .flatMap((item) => (Array.isArray(item?.content) ? item.content : []))
-            .filter((part) => part?.type === "output_text" && typeof part?.text === "string")
-            .map((part) => part.text)
+    if (Array.isArray(msg?.content)) {
+        const joined = msg.content
+            .map((part) => (typeof part === "string" ? part : part?.text || ""))
             .join("\n")
             .trim();
+        if (joined) return joined;
+    }
 
-        if (text) return text;
+    if (typeof data?.output_text === "string" && data.output_text.trim()) {
+        return data.output_text.trim();
     }
 
     return "";
@@ -251,10 +254,10 @@ const generateBlog = asynchandler(async (req, res) => {
     }
 
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 30000);
+    const timeoutId = setTimeout(() => controller.abort(), 45000);
 
     try {
-        const response = await fetch(ADAPTION_RESPONSES_URL, {
+        const response = await fetch(ADAPTION_CHAT_URL, {
             method: "POST",
             headers: {
                 "Content-Type": "application/json",
@@ -262,12 +265,20 @@ const generateBlog = asynchandler(async (req, res) => {
             },
             body: JSON.stringify({
                 model: ADAPTION_MODEL,
-                instructions:
-                    "You are an editorial blog writer. Output only the blog post content with no greetings, self-introductions, or meta commentary. Structure the post into an introduction, body, and conclusion, keeping the length close to 400 words.",
-                input: `Write a blog post on the topic: ${topic.trim()}`,
-                max_output_tokens: 800,
+                messages: [
+                    {
+                        role: "system",
+                        content:
+                            "You are an editorial blog writer. Output only the blog post content with no greetings, self-introductions, or meta commentary. Structure the post into an introduction, body, and conclusion, keeping the length close to 400 words.",
+                    },
+                    {
+                        role: "user",
+                        content: `Write a blog post on the topic: ${topic.trim()}`,
+                    },
+                ],
+                reasoning_effort: "none",
+                max_completion_tokens: 4096,
                 temperature: 0.7,
-                store: false,
             }),
             signal: controller.signal,
         });
@@ -279,16 +290,29 @@ const generateBlog = asynchandler(async (req, res) => {
                 data?.error?.message ||
                 data?.detail ||
                 `Adaption API request failed with status ${response.status}`;
-            console.error("Adaption API Error:", response.status, data);
+            console.error("Adaption API Error:", response.status, JSON.stringify(data));
             throw new ApiError(
                 response.status >= 400 && response.status < 500 ? response.status : 502,
                 upstreamMessage
             );
         }
 
-        const blogContent = extractAdaptionOutputText(data);
+        const blogContent = extractBlogText(data);
 
         if (!blogContent) {
+            console.error(
+                "Adaption Empty Content Debug:",
+                JSON.stringify(
+                    {
+                        model: data?.model,
+                        finish_reason: data?.choices?.[0]?.finish_reason,
+                        usage: data?.usage,
+                        message: data?.choices?.[0]?.message,
+                    },
+                    null,
+                    2
+                )
+            );
             throw new ApiError(502, "AI returned an empty blog response");
         }
 
