@@ -1,18 +1,36 @@
 import { asynchandler } from "../utils/asynchandler.js";
 import { User } from "../models/users.models.js";
 import { ApiError } from "../utils/apierror.js";
-import { Apiresponse } from '../utils/Apiresponse.js';
+import { Apiresponse } from "../utils/Apiresponse.js";
 import jwt from "jsonwebtoken";
-import { Post } from '../models/posts.models.js'
-import { uploadFileOnCloudinary } from '../utils/cloudinary.js'
+import { Post } from "../models/posts.models.js";
+import { uploadFileOnCloudinary } from "../utils/cloudinary.js";
 import { emailqueue, postqueue } from "../bullmq/producer.js";
-import sanitizeHtml from 'sanitize-html';
+import sanitizeHtml from "sanitize-html";
 import { delay } from "bullmq";
 import { htmlTemplate, scheduleHtml } from "./template.js";
-import { GoogleGenAI } from "@google/genai"; // Added Google Gen AI import
 
-// Initialize the SDK using the secure backend environment variable
-const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
+const ADAPTION_RESPONSES_URL = "https://api.prod.adaptionlabs.ai/api/v1/responses";
+const ADAPTION_MODEL = process.env.ADAPTION_MODEL || "qwen3.5-397b";
+
+const extractAdaptionOutputText = (data) => {
+    if (typeof data?.output_text === "string" && data.output_text.trim()) {
+        return data.output_text.trim();
+    }
+
+    if (Array.isArray(data?.output)) {
+        const text = data.output
+            .flatMap((item) => (Array.isArray(item?.content) ? item.content : []))
+            .filter((part) => part?.type === "output_text" && typeof part?.text === "string")
+            .map((part) => part.text)
+            .join("\n")
+            .trim();
+
+        if (text) return text;
+    }
+
+    return "";
+};
 
 const createpost = asynchandler(async (req, res) => {
     const { title, content, status } = req.body;
@@ -31,23 +49,23 @@ const createpost = asynchandler(async (req, res) => {
         throw new ApiError(400, "Image upload failed");
     }
     const cleanContent = sanitizeHtml(content, {
-        allowedTags: sanitizeHtml.defaults.allowedTags.concat(['img', 'h1', 'h2']),
+        allowedTags: sanitizeHtml.defaults.allowedTags.concat(["img", "h1", "h2"]),
         allowedAttributes: {
             ...sanitizeHtml.defaults.allowedAttributes,
-            'img': ['src', 'alt', 'width', 'height', 'style']
+            img: ["src", "alt", "width", "height", "style"],
         },
-        allowedSchemes: ['http', 'https', 'data']
+        allowedSchemes: ["http", "https", "data"],
     });
     const cleanTitle = sanitizeHtml(title, {
-        allowedTags: [], // No HTML allowed in title
-        allowedAttributes: {}
+        allowedTags: [],
+        allowedAttributes: {},
     });
     const newPost = new Post({
         title: cleanTitle,
         featuredImage: featuredImage.url,
         content: cleanContent,
         status,
-        userId: req.user._id
+        userId: req.user._id,
     });
     await newPost.save();
     return res
@@ -68,25 +86,25 @@ const updatepost = asynchandler(async (req, res) => {
         featuredImage = await uploadFileOnCloudinary(featuredImagepath);
     }
     const postfind = await Post.findById(postId);
-    if (postfind != null && req.user?._id.toString() !== postfind.userId.toString() && req.user.role !== 'admin') {
+    if (postfind != null && req.user?._id.toString() !== postfind.userId.toString() && req.user.role !== "admin") {
         throw new ApiError(403, "Forbidden: You are not allowed to update this post");
     }
     const updatefield = {};
     if (title) {
         const cleanTitle = sanitizeHtml(title, {
-            allowedTags: [], // No HTML allowed in title
-            allowedAttributes: {}
+            allowedTags: [],
+            allowedAttributes: {},
         });
         updatefield.title = cleanTitle;
     }
     if (content) {
         const cleanContent = sanitizeHtml(content, {
-            allowedTags: sanitizeHtml.defaults.allowedTags.concat(['img', 'h1', 'h2']),
+            allowedTags: sanitizeHtml.defaults.allowedTags.concat(["img", "h1", "h2"]),
             allowedAttributes: {
                 ...sanitizeHtml.defaults.allowedAttributes,
-                'img': ['src', 'alt', 'width', 'height', 'style']
+                img: ["src", "alt", "width", "height", "style"],
             },
-            allowedSchemes: ['http', 'https', 'data']
+            allowedSchemes: ["http", "https", "data"],
         });
         updatefield.content = cleanContent;
     }
@@ -95,11 +113,9 @@ const updatepost = asynchandler(async (req, res) => {
         updatefield.featuredImage = featuredImage.url;
     }
 
-
     if (Object.keys(updatefield).length === 0) {
         throw new ApiError(400, "Nothing to update");
     }
-
 
     const updatedpost = await Post.findByIdAndUpdate(
         postId,
@@ -117,23 +133,23 @@ const updatepost = asynchandler(async (req, res) => {
 });
 
 const deletepost = asynchandler(async (req, res) => {
-    const { postId } = req.params
+    const { postId } = req.params;
     if (!postId) {
-        throw new ApiError(400, "post not found")
+        throw new ApiError(400, "post not found");
     }
     const postfind = await Post.findById(postId);
-    if (postfind != null && req.user?._id.toString() !== postfind.userId.toString() && req.user.role !== 'admin') {
+    if (postfind != null && req.user?._id.toString() !== postfind.userId.toString() && req.user.role !== "admin") {
         throw new ApiError(403, "Forbidden: You are not allowed to update this post");
     }
-    const del = await Post.findById(postId)
+    const del = await Post.findById(postId);
     const cd = await Post.findByIdAndDelete(postId);
     if (!cd) {
-        throw new ApiError(400, "unsuccessful deletion")
+        throw new ApiError(400, "unsuccessful deletion");
     }
     return res
         .status(200)
         .json(new Apiresponse(200, del, "Post deleted successfully"));
-})
+});
 
 const getpost = asynchandler(async (req, res) => {
     const { postId } = req.params;
@@ -184,7 +200,6 @@ const schduledpost = asynchandler(async (req, res) => {
         throw new ApiError(401, "Unauthorized: user info missing");
     }
 
-    // Calculate delay in milliseconds
     const scheduledDateTime = new Date(time);
     const currentDateTime = new Date();
     const delayMs = scheduledDateTime.getTime() - currentDateTime.getTime();
@@ -198,22 +213,30 @@ const schduledpost = asynchandler(async (req, res) => {
         throw new ApiError(400, "Image upload failed");
     }
 
-    await postqueue.add('post-queue', {
-        title: title, 
-        content: content, 
-        status: status,
-        featuredImage: featuredImage,
-        userId: req.user._id,
-    }, { delay: delayMs })
+    await postqueue.add(
+        "post-queue",
+        {
+            title,
+            content,
+            status,
+            featuredImage,
+            userId: req.user._id,
+        },
+        { delay: delayMs }
+    );
 
-    await emailqueue.add('email-queue', {
-        email: req.user.email,
-        message: { htmlTemplate: scheduleHtml(title, req.user.name, time) },
-    },{ 
-      priority: 2
-    })
+    await emailqueue.add(
+        "email-queue",
+        {
+            email: req.user.email,
+            message: { htmlTemplate: scheduleHtml(title, req.user.name, time) },
+        },
+        {
+            priority: 2,
+        }
+    );
 
-    res.status(200).json(new Apiresponse(200, {}, "post scheduled sucessfully"))
+    res.status(200).json(new Apiresponse(200, {}, "post scheduled sucessfully"));
 });
 
 const generateBlog = asynchandler(async (req, res) => {
@@ -223,20 +246,47 @@ const generateBlog = asynchandler(async (req, res) => {
         throw new ApiError(400, "Topic is required to generate a blog post");
     }
 
+    if (!process.env.ADAPTION_API_KEY) {
+        throw new ApiError(500, "ADAPTION_API_KEY is not configured");
+    }
+
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 30000);
+
     try {
-        const interaction = await ai.interactions.create({
-            model: "gemini-3.5-flash-lite",
-            system_instruction:
-                "You are an editorial blog writer. Output only the blog post content with no greetings, self-introductions, or meta commentary. Structure the post into an introduction, body, and conclusion, keeping the length close to 400 words.",
-            input: `Write a blog post on the topic: ${topic.trim()}`,
-            store: false,
-            generation_config: {
-                thinking_level: "minimal",
-                max_output_tokens: 800,
+        const response = await fetch(ADAPTION_RESPONSES_URL, {
+            method: "POST",
+            headers: {
+                "Content-Type": "application/json",
+                Authorization: `Bearer ${process.env.ADAPTION_API_KEY}`,
             },
+            body: JSON.stringify({
+                model: ADAPTION_MODEL,
+                instructions:
+                    "You are an editorial blog writer. Output only the blog post content with no greetings, self-introductions, or meta commentary. Structure the post into an introduction, body, and conclusion, keeping the length close to 400 words.",
+                input: `Write a blog post on the topic: ${topic.trim()}`,
+                max_output_tokens: 800,
+                temperature: 0.7,
+                store: false,
+            }),
+            signal: controller.signal,
         });
 
-        const blogContent = interaction.output_text?.trim();
+        const data = await response.json().catch(() => ({}));
+
+        if (!response.ok) {
+            const upstreamMessage =
+                data?.error?.message ||
+                data?.detail ||
+                `Adaption API request failed with status ${response.status}`;
+            console.error("Adaption API Error:", response.status, data);
+            throw new ApiError(
+                response.status >= 400 && response.status < 500 ? response.status : 502,
+                upstreamMessage
+            );
+        }
+
+        const blogContent = extractAdaptionOutputText(data);
 
         if (!blogContent) {
             throw new ApiError(502, "AI returned an empty blog response");
@@ -247,10 +297,16 @@ const generateBlog = asynchandler(async (req, res) => {
             .json(new Apiresponse(200, { content: blogContent }, "Blog generated successfully"));
     } catch (error) {
         if (error instanceof ApiError) throw error;
-        console.error("Gemini Backend Error:", error);
+        if (error?.name === "AbortError") {
+            throw new ApiError(504, "AI request timed out");
+        }
+        console.error("Adaption Backend Error:", error);
         throw new ApiError(500, "Failed to generate blog content via AI");
+    } finally {
+        clearTimeout(timeoutId);
     }
 });
+
 export {
     createpost,
     updatepost,
@@ -259,5 +315,5 @@ export {
     getallposts,
     getmyposts,
     schduledpost,
-    generateBlog // Added to exports
-}
+    generateBlog,
+};
