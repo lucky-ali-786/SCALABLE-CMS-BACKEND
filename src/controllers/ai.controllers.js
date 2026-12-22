@@ -37,15 +37,15 @@ const DEPTH_CONFIG = {
     },
     medium: {
         defaultModel: "qwen-SEA-LION-v5-397b-a17b-plus",
-        reasoningEffort: "low",
-        maxTokens: 3500,
+        reasoningEffort: "none",
+        maxTokens: 4096,
         stylePrompt:
             "Provide a clear, balanced explanation (220-320 words) that simplifies jargon with natural phrasing, plus 4-5 actionable key takeaways.",
     },
     high: {
         defaultModel: "deepseek-v4.1-flash-1017",
         reasoningEffort: "high",
-        maxTokens: 4500,
+        maxTokens: 8192,
         stylePrompt:
             "Provide a thorough, high-reasoning deep-dive breakdown (350-500 words) explaining underlying mechanisms, trade-offs, and implications, plus 5-6 detailed key takeaways.",
     },
@@ -116,22 +116,54 @@ const explainPost = asynchandler(async (req, res) => {
         "Do not wrap the JSON in markdown code fences or include any text outside the JSON object.",
     ].join(" ");
 
-    const result = await callAdaptionChat({
+    const messages = [
+        { role: "system", content: systemPrompt },
+        {
+            role: "user",
+            content: `Title: ${title}\n\nArticle:\n${plainText}`,
+        },
+    ];
+
+    let result = await callAdaptionChat({
         model: selectedModel,
         reasoningEffort: config.reasoningEffort,
         maxCompletionTokens: config.maxTokens,
         temperature: 0.4,
-        messages: [
-            { role: "system", content: systemPrompt },
-            {
-                role: "user",
-                content: `Title: ${title}\n\nArticle:\n${plainText}`,
-            },
-        ],
+        messages,
     });
 
     if (!result.text) {
-        console.error("Adaption Empty Explain Payload:", JSON.stringify(result.raw));
+        console.error(
+            "Adaption Primary Explain Empty:",
+            JSON.stringify({
+                model: selectedModel,
+                finishReason: result.finishReason,
+                usage: result.usage,
+            })
+        );
+
+        const fallbackModel =
+            selectedModel === "qwen3.5-397b" ? "deepseek-v4.1-flash-1017" : "qwen3.5-397b";
+
+        result = await callAdaptionChat({
+            model: fallbackModel,
+            reasoningEffort: "none",
+            maxCompletionTokens: Math.max(config.maxTokens, 4096),
+            temperature: 0.4,
+            messages,
+        });
+    }
+
+    if (!result.text) {
+        console.error(
+            "Adaption Fallback Explain Empty:",
+            JSON.stringify({
+                model: result.modelUsed,
+                finishReason: result.finishReason,
+                usage: result.usage,
+                message: result.raw?.choices?.[0]?.message,
+            })
+        );
         throw new ApiError(502, "AI returned an empty explanation");
     }
 
@@ -175,7 +207,7 @@ const factCheckPost = asynchandler(async (req, res) => {
         "Use web_search to verify each claim against authoritative, up-to-date sources.",
         "Return ONLY a valid JSON object matching this exact schema:",
         '{ "overallVerdict": "Mostly Accurate" | "Mixed" | "Needs Review" | "No Verifiable Claims", "summary": "1-2 sentence overall assessment", "claims": [ { "claim": "short quote or paraphrase of the claim", "verdict": "verified" | "partially_true" | "disputed" | "unverified", "explanation": "concise evidence-based reason", "sources": [ { "title": "source title", "url": "https://..." } ] } ] }',
-        "If the article contains no verifiable factual claims, return an empty claims array and overallVerdict \"No Verifiable Claims\".",
+        'If the article contains no verifiable factual claims, return an empty claims array and overallVerdict "No Verifiable Claims".',
         "Output raw JSON only with no markdown fences.",
     ].join(" ");
 
