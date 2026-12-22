@@ -57,19 +57,24 @@ export const callAdaptionChat = async ({
     const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
 
     try {
+        const payload = {
+            model,
+            messages,
+            max_completion_tokens: maxCompletionTokens,
+            temperature,
+        };
+
+        if (reasoningEffort) {
+            payload.reasoning_effort = reasoningEffort;
+        }
+
         const response = await fetch(`${ADAPTION_BASE_URL}/chat/completions`, {
             method: "POST",
             headers: {
                 "Content-Type": "application/json",
                 Authorization: `Bearer ${apiKey}`,
             },
-            body: JSON.stringify({
-                model,
-                messages,
-                reasoning_effort: reasoningEffort,
-                max_completion_tokens: maxCompletionTokens,
-                temperature,
-            }),
+            body: JSON.stringify(payload),
             signal: controller.signal,
         });
 
@@ -87,7 +92,8 @@ export const callAdaptionChat = async ({
             );
         }
 
-        const msg = data?.choices?.[0]?.message;
+        const choice = data?.choices?.[0];
+        const msg = choice?.message;
         const text = Array.isArray(msg?.content)
             ? msg.content
                   .map((part) => (typeof part === "string" ? part : part?.text || ""))
@@ -99,6 +105,7 @@ export const callAdaptionChat = async ({
 
         return {
             text,
+            finishReason: choice?.finish_reason || null,
             modelUsed: data?.model || model,
             usage: data?.usage || null,
             raw: data,
